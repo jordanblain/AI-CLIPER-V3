@@ -1,0 +1,75 @@
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from datetime import datetime
+
+from app.api.auth import get_current_user
+from app.core.config import settings
+from app.workers.queue import enqueue_job
+
+router = APIRouter()
+
+
+@router.get("/connect")
+async def start_oauth(user=Depends(get_current_user)):
+    """Returns the Google OAuth consent URL (scope: youtube.upload, youtube.readonly)."""
+    scope = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly"
+    url = (
+        "https://accounts.google.com/o/oauth2/v2/auth"
+        f"?client_id={settings.YOUTUBE_CLIENT_ID}"
+        f"&redirect_uri={settings.YOUTUBE_REDIRECT_URI}"
+        f"&response_type=code&access_type=offline&prompt=consent"
+        f"&scope={scope}"
+    )
+    return {"auth_url": url}
+
+
+@router.get("/callback")
+async def oauth_callback(code: str, user=Depends(get_current_user)):
+    """
+    Exchanges `code` for tokens, fetches the connected channel, and stores
+    the refresh token encrypted in `youtube_connections`.
+    """
+    # TODO: exchange code -> tokens via Google token endpoint
+    # TODO: call channels.list(mine=true) to get channel_id/title
+    # TODO: encrypt refresh_token, insert youtube_connections row
+    return {"connected": True, "channel_title": "stub-channel"}
+
+
+@router.get("/connections")
+async def list_connections(user=Depends(get_current_user)):
+    return {"connections": []}
+
+
+class PublishRequest(BaseModel):
+    clip_id: str
+    youtube_connection_id: str
+    title: str
+    description: str = ""
+    tags: list[str] = []
+    scheduled_at: datetime | None = None
+
+
+@router.post("/publish")
+async def publish_clip(req: PublishRequest, user=Depends(get_current_user)):
+    if len(req.title) > 100:
+        raise HTTPException(status_code=400, detail="Title too long for YouTube Shorts.")
+
+    # TODO: insert `publish_jobs` row, status='queued' (or scheduled if scheduled_at set)
+    enqueue_job(
+        job_type="publish",
+        payload={
+            "clip_id": req.clip_id,
+            "youtube_connection_id": req.youtube_connection_id,
+            "title": req.title,
+            "description": req.description,
+            "tags": req.tags,
+            "scheduled_at": req.scheduled_at.isoformat() if req.scheduled_at else None,
+        },
+    )
+    return {"status": "queued"}
+
+
+@router.get("/publish/{publish_job_id}")
+async def publish_status(publish_job_id: str, user=Depends(get_current_user)):
+    # TODO: query `publish_jobs` row for status / youtube_video_id / error_message
+    return {"status": "queued"}
